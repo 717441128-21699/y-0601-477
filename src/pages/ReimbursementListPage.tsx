@@ -542,6 +542,7 @@ export default function ReimbursementListPage() {
               data={pagedData}
               rowKey={(row) => row.id}
               onRowClick={handleViewDetail}
+              rowActions={rowActions}
             />
 
             {filteredReimbursements.length > 0 && (

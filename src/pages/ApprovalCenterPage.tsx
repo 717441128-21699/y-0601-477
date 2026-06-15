@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Clock,
   CheckCircle2,
@@ -50,6 +51,7 @@ function getStatusVariant(status: ReimbursementStatus): 'success' | 'warning' | 
 }
 
 export default function ApprovalCenterPage() {
+  const navigate = useNavigate();
   const { currentUser } = useAuthStore();
   const { reimbursements, users, departments, processApproval, escalateApproval } = useDataStore();
   const { addNotification } = useNotificationStore();
@@ -221,9 +223,9 @@ export default function ApprovalCenterPage() {
     return 2;
   };
 
-  const handleViewDetail = (r: Reimbursement) => {
-    console.log('查看详情', r.id);
-  };
+  const handleViewDetail = useCallback((r: Reimbursement) => {
+    navigate(`/reimbursement/${r.id}`);
+  }, [navigate]);
 
   const handleConfirmModal = () => {
     if (modalMode === 'reject' && !rejectReason.trim()) {

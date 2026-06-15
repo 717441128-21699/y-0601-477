@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Wallet,
   Clock,
@@ -12,9 +13,16 @@ import {
   Calendar,
   RefreshCw,
   Sparkles,
+  Bell,
+  CheckCircle2,
+  XCircle,
+  FileCheck,
+  Inbox,
+  ArrowRightCircle,
+  Settings,
 } from 'lucide-react';
 import type { Reimbursement, Budget, Department, Notification, ReimbursementStatus } from '@/types';
-import { useDataStore, useAuthStore } from '@/store';
+import { useDataStore, useAuthStore, useNotificationStore } from '@/store';
 import { cn } from '@/lib/utils';
 import { formatCurrency, formatDate } from '@/utils/formatters';
 import StatCard from '@/components/common/StatCard';
@@ -37,6 +45,7 @@ function getGreeting(): string {
 }
 
 export default function DashboardPage() {
+  const navigate = useNavigate();
   const [lightOn, setLightOn] = useState(true);
   const { currentUser } = useAuthStore();
   const {
@@ -47,6 +56,7 @@ export default function DashboardPage() {
     users,
     refreshData,
   } = useDataStore();
+  const { notifications: storeNotifications, markAsRead } = useNotificationStore();
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -105,6 +115,103 @@ export default function DashboardPage() {
       (b: Budget) => b.amount > 0 && (b.used / b.amount) * 100 > b.threshold
     ).length;
   }, [budgets]);
+
+  const todoItems = useMemo(() => {
+    if (!currentUser) return [];
+    const items: { id: string; type: 'approve' | 'payment' | 'reject' | 'budget'; title: string; desc: string; count: number; icon: React.ReactNode; color: string; bgColor: string; onClick: () => void }[] = [];
+
+    if (currentUser.role === 'supervisor' || currentUser.role === 'finance' || currentUser.role === 'ceo') {
+      const pendingCount = pendingApprovalCount;
+      if (pendingCount > 0) {
+        items.push({
+          id: 'pending-approval',
+          type: 'approve',
+          title: '待审批单据',
+          desc: '等待您审批的报销单',
+          count: pendingCount,
+          icon: <ClipboardList className="w-5 h-5" />,
+          color: 'text-amber-600',
+          bgColor: 'bg-amber-50',
+          onClick: () => navigate('/approval'),
+        });
+      }
+    }
+
+    if (currentUser.role === 'finance' || currentUser.role === 'ceo') {
+      const pendingPayment = reimbursements.filter(
+        (r: Reimbursement) => r.status === 'approved' && r.paymentRecord?.status === 'pending'
+      ).length;
+      if (pendingPayment > 0) {
+        items.push({
+          id: 'pending-payment',
+          type: 'payment',
+          title: '待支付单据',
+          desc: '等待支付的报销单',
+          count: pendingPayment,
+          icon: <CreditCard className="w-5 h-5" />,
+          color: 'text-emerald-600',
+          bgColor: 'bg-emerald-50',
+          onClick: () => navigate('/payment'),
+        });
+      }
+    }
+
+    if (currentUser.role === 'employee') {
+      const rejectedCount = reimbursements.filter(
+        (r: Reimbursement) => r.applicantId === currentUser.id && r.status === 'rejected'
+      ).length;
+      if (rejectedCount > 0) {
+        items.push({
+          id: 'rejected',
+          type: 'reject',
+          title: '被驳回单据',
+          desc: '需要您处理的驳回报销单',
+          count: rejectedCount,
+          icon: <XCircle className="w-5 h-5" />,
+          color: 'text-red-600',
+          bgColor: 'bg-red-50',
+          onClick: () => navigate('/reimbursement/list'),
+        });
+      }
+    }
+
+    if (overBudgetCount > 0) {
+      items.push({
+        id: 'over-budget',
+        type: 'budget',
+        title: '预算超支预警',
+        desc: '预算使用率超过阈值的部门',
+        count: overBudgetCount,
+        icon: <AlertTriangle className="w-5 h-5" />,
+        color: 'text-orange-600',
+        bgColor: 'bg-orange-50',
+        onClick: () => navigate('/budget'),
+      });
+    }
+
+    return items;
+  }, [currentUser, pendingApprovalCount, reimbursements, overBudgetCount, navigate]);
+
+  const recentNotifications = useMemo(() => {
+    if (!currentUser) return [];
+    return storeNotifications
+      .filter((n: Notification) => n.userId === currentUser.id || currentUser.role === 'ceo')
+      .sort((a: Notification, b: Notification) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 5);
+  }, [storeNotifications, currentUser]);
+
+  const handleNotificationClick = (n: Notification) => {
+    if (!n.isRead) {
+      markAsRead(n.id);
+    }
+    if (n.type === 'system') {
+      navigate('/notifications');
+    } else if (n.type === 'warning') {
+      navigate('/budget');
+    } else if (n.relatedId) {
+      navigate(`/reimbursement/${n.relatedId}`);
+    }
+  };
 
   const overallBudgetUsage = useMemo(() => {
     const totalBudget = budgets.reduce((sum: number, b: Budget) => sum + b.amount, 0);
@@ -606,6 +713,119 @@ export default function DashboardPage() {
                     已完成 {overallBudgetUsage}% 的月度预算目标
                   </p>
                 </div>
+              </div>
+            </div>
+
+            {todoItems.length > 0 && (
+              <div className="mt-6 pt-5 border-t border-gray-100">
+                <div className="mb-4 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2">
+                      <ClipboardList className="w-4 h-4 text-amber-500" />
+                      待办事项
+                    </h3>
+                    <p className="text-xs text-gray-400 mt-0.5">需要您处理的事项</p>
+                  </div>
+                  <span className="inline-flex items-center justify-center min-w-[24px] h-6 px-2 rounded-full bg-red-100 text-red-600 text-xs font-bold">
+                    {todoItems.reduce((sum, item) => sum + item.count, 0)}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {todoItems.map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={item.onClick}
+                      className="w-full flex items-center gap-3 p-3 rounded-xl border border-gray-100 hover:border-gray-200 hover:shadow-sm transition-all group text-left"
+                    >
+                      <div className={cn('flex h-9 w-9 items-center justify-center rounded-lg shrink-0', item.bgColor, item.color)}>
+                        {item.icon}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-medium text-gray-800">{item.title}</p>
+                        <p className="text-xs text-gray-400 mt-0.5 truncate">{item.desc}</p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="inline-flex items-center justify-center min-w-[24px] h-6 px-2 rounded-full bg-gray-100 text-gray-700 text-xs font-semibold">
+                          {item.count}
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-primary-500 transition-colors" />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="mt-6 pt-5 border-t border-gray-100">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-violet-500" />
+                    最近通知
+                  </h3>
+                  <p className="text-xs text-gray-400 mt-0.5">最新消息动态</p>
+                </div>
+                <button
+                  onClick={() => navigate('/notifications')}
+                  className="text-xs font-medium text-primary-600 hover:text-primary-700 flex items-center gap-0.5"
+                >
+                  全部
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="space-y-2">
+                {recentNotifications.length === 0 ? (
+                  <div className="py-6 text-center">
+                    <Inbox className="w-8 h-8 mx-auto text-gray-300 mb-2" />
+                    <p className="text-xs text-gray-400">暂无通知</p>
+                  </div>
+                ) : (
+                  recentNotifications.map((n: Notification) => {
+                    const isApproval = n.type === 'approval';
+                    const isPayment = n.type === 'payment';
+                    const isWarning = n.type === 'warning';
+                    const iconColor = isApproval ? 'text-blue-500 bg-blue-50' :
+                      isPayment ? 'text-emerald-500 bg-emerald-50' :
+                      isWarning ? 'text-amber-500 bg-amber-50' :
+                      'text-violet-500 bg-violet-50';
+                    const Icon = isApproval ? FileCheck :
+                      isPayment ? CreditCard :
+                      isWarning ? AlertTriangle : Settings;
+
+                    return (
+                      <button
+                        key={n.id}
+                        onClick={() => handleNotificationClick(n)}
+                        className={cn(
+                          'w-full flex items-start gap-3 p-3 rounded-xl border transition-all text-left group',
+                          !n.isRead
+                            ? 'border-blue-100 bg-blue-50/40 hover:bg-blue-50/60'
+                            : 'border-gray-100 hover:border-gray-200 hover:shadow-sm'
+                        )}
+                      >
+                        <div className={cn('flex h-8 w-8 items-center justify-center rounded-lg shrink-0 mt-0.5', iconColor)}>
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <p className={cn(
+                              'text-sm font-medium truncate',
+                              !n.isRead ? 'text-gray-900' : 'text-gray-700'
+                            )}>
+                              {n.title}
+                            </p>
+                            {!n.isRead && (
+                              <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-xs text-gray-500 mt-0.5 truncate">
+                            {n.content}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </div>
           </div>

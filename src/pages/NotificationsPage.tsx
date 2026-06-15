@@ -77,6 +77,7 @@ export default function NotificationsPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState({ open: false, ids: [] as string[] });
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
   const myNotifications = useMemo(() => {
     if (!currentUser) return [];
@@ -154,11 +155,28 @@ export default function NotificationsPage() {
     setDeleteConfirm({ open: false, ids: [] });
   };
 
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
   const handleNotificationClick = (n: Notification) => {
     if (!n.isRead) {
       markAsRead(n.id);
     }
-    if (n.relatedId) {
+    
+    if (n.type === 'system') {
+      toggleExpand(n.id);
+    } else if (n.type === 'warning') {
+      navigate('/budget');
+    } else if (n.relatedId) {
       navigate(`/reimbursement/${n.relatedId}`);
     }
   };
@@ -447,7 +465,35 @@ export default function NotificationsPage() {
                               <Clock className="w-3.5 h-3.5" />
                               {formatHoursAgo(n.createdAt)}
                             </div>
-                            {n.relatedId && (
+                            {n.type === 'system' ? (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!n.isRead) {
+                                    markAsRead(n.id);
+                                  }
+                                  toggleExpand(n.id);
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-violet-600 bg-violet-50 hover:bg-violet-100 transition-colors"
+                              >
+                                {expandedIds.has(n.id) ? '收起' : '展开'}
+                                <ChevronRight className={cn('w-3.5 h-3.5 transition-transform', expandedIds.has(n.id) && 'rotate-90')} />
+                              </button>
+                            ) : n.type === 'warning' ? (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!n.isRead) {
+                                    markAsRead(n.id);
+                                  }
+                                  navigate('/budget');
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-amber-600 bg-amber-50 hover:bg-amber-100 transition-colors"
+                              >
+                                查看预算
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            ) : n.relatedId ? (
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -461,13 +507,38 @@ export default function NotificationsPage() {
                                 查看详情
                                 <ChevronRight className="w-3.5 h-3.5" />
                               </button>
-                            )}
+                            ) : null}
                           </div>
                         </div>
 
                         <div className="mt-2 text-[11px] text-gray-400">
                           {formatDateTime(n.createdAt)}
                         </div>
+
+                        {n.type === 'system' && expandedIds.has(n.id) && (
+                          <div className="mt-4 pt-4 border-t border-dashed border-gray-200 animate-fade-in">
+                            <div className="rounded-2xl bg-gradient-to-br from-violet-50/80 to-blue-50/60 p-4 border border-violet-100">
+                              <div className="flex items-start gap-3">
+                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet-100">
+                                  <Settings className="w-4 h-4 text-violet-600" />
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-sm font-semibold text-gray-800 mb-1">
+                                    {n.title}
+                                  </p>
+                                  <p className="text-sm text-gray-600 leading-relaxed">
+                                    {n.content}
+                                  </p>
+                                  <div className="mt-3 pt-3 border-t border-violet-100/60">
+                                    <p className="text-xs text-gray-500">
+                                      系统通知 · 自动发送
+                                    </p>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
