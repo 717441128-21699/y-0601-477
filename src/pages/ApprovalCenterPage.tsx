@@ -19,7 +19,7 @@ import {
   Building2,
 } from 'lucide-react';
 import type { Reimbursement, User, Department, ReimbursementStatus } from '@/types';
-import { useAuthStore, useDataStore } from '@/store';
+import { useAuthStore, useDataStore, useNotificationStore } from '@/store';
 import { cn } from '@/lib/utils';
 import { formatCurrency, formatDate, formatHoursAgo } from '@/utils/formatters';
 import { STATUS_LABELS, ROLE_LABELS, APPROVAL_TIMEOUT_HOURS } from '@/utils/constants';
@@ -51,7 +51,8 @@ function getStatusVariant(status: ReimbursementStatus): 'success' | 'warning' | 
 
 export default function ApprovalCenterPage() {
   const { currentUser } = useAuthStore();
-  const { reimbursements, users, departments } = useDataStore();
+  const { reimbursements, users, departments, processApproval, escalateApproval } = useDataStore();
+  const { addNotification } = useNotificationStore();
 
   const [activeTab, setActiveTab] = useState<TabKey>('pending');
   const [filterDept, setFilterDept] = useState('');
@@ -210,6 +211,16 @@ export default function ApprovalCenterPage() {
     setModalOpen(true);
   };
 
+  const getApprovalLevel = (r: Reimbursement): 1 | 2 | 3 => {
+    if (r.status === 'submitted' || (r.status === 'approving' && r.approvalLevel === 0)) {
+      return 1;
+    }
+    if (r.status === 'approving' && r.approvalLevel >= 1) {
+      return r.overBudget ? 2 : 2;
+    }
+    return 2;
+  };
+
   const handleViewDetail = (r: Reimbursement) => {
     console.log('查看详情', r.id);
   };
@@ -219,10 +230,62 @@ export default function ApprovalCenterPage() {
       alert('请填写驳回原因');
       return;
     }
+    if (!currentUser) return;
+
     const ids = modalTarget.type === 'single' ? [modalTarget.id] : (modalTarget.ids || []);
-    console.log(`${modalMode === 'approve' ? '通过' : '驳回'}`, ids, modalMode === 'approve' ? approvalComment : rejectReason);
+    const action = modalMode === 'approve' ? 'approve' : 'reject';
+    const results: { success: boolean; id: string; message: string }[] = [];
+
+    for (const id of ids) {
+      if (!id) continue;
+      const r = reimbursements.find(x => x.id === id);
+      if (!r) continue;
+
+      const level = getApprovalLevel(r);
+      const result = processApproval(
+        id,
+        currentUser.id,
+        action,
+        level,
+        modalMode === 'approve' ? approvalComment : rejectReason,
+        modalMode === 'reject' ? rejectReason : undefined
+      );
+      results.push({
+        success: result.success,
+        id,
+        message: result.message,
+      });
+    }
+
+    const successCount = results.filter(r => r.success).length;
+    const failCount = results.filter(r => !r.success).length;
+
     setSelectedIds(new Set());
     setModalOpen(false);
+    setApprovalComment('');
+    setRejectReason('');
+
+    if (failCount === 0) {
+      alert(`成功${action === 'approve' ? '通过' : '驳回'} ${successCount} 项审批！`);
+    } else {
+      alert(`审批处理完成：成功 ${successCount} 项，失败 ${failCount} 项`);
+    }
+  };
+
+  const handleEscalate = (r: Reimbursement) => {
+    if (!currentUser) return;
+    
+    const result = escalateApproval(
+      r.id,
+      currentUser.id,
+      `审批超时超过${APPROVAL_TIMEOUT_HOURS}小时，系统自动越级`
+    );
+
+    if (result.success) {
+      alert(`已将「${r.title}」越级至上级审批`);
+    } else {
+      alert(result.message);
+    }
   };
 
   return (
@@ -606,6 +669,15 @@ export default function ApprovalCenterPage() {
                           <Eye className="w-3.5 h-3.5" />
                           详情
                         </button>
+                        {activeTab === 'timeout' && isTimeoutCard && isApproverOf(r) && (
+                          <button
+                            onClick={() => handleEscalate(r)}
+                            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 text-amber-700 text-xs font-medium hover:bg-amber-100 hover:border-amber-400 transition-all"
+                          >
+                            <Timer className="w-3.5 h-3.5" />
+                            越级
+                          </button>
+                        )}
                         {activeTab === 'pending' && isApproverOf(r) && (
                           <>
                             <button

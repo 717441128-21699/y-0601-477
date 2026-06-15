@@ -22,7 +22,7 @@ import {
   History,
 } from 'lucide-react';
 import type { Reimbursement, PaymentRecord, User, Department } from '@/types';
-import { useDataStore, useAuthStore } from '@/store';
+import { useDataStore, useAuthStore, useNotificationStore } from '@/store';
 import { cn } from '@/lib/utils';
 import { formatCurrency, formatDateTime, formatHoursAgo } from '@/utils/formatters';
 import { PAYMENT_TIMEOUT_HOURS } from '@/utils/constants';
@@ -75,8 +75,9 @@ function getWaitHours(createdAt: string): number {
 
 export default function PaymentCenterPage() {
   const [activeTab, setActiveTab] = useState<TabKey>('pending');
-  const { reimbursements, users, departments, notifications } = useDataStore();
+  const { reimbursements, users, departments, notifications, processPayment } = useDataStore();
   const { currentUser } = useAuthStore();
+  const { addNotification } = useNotificationStore();
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [paymentModal, setPaymentModal] = useState<PaymentModalState>({ open: false, reimbursements: [] });
@@ -177,10 +178,46 @@ export default function PaymentCenterPage() {
     setPaymentModal({ open: true, reimbursements: reimbs });
   };
 
-  const confirmPayment = () => {
+  const confirmPayment = async () => {
+    if (!currentUser || paymentModal.reimbursements.length === 0) return;
+
+    const results: { success: boolean; id: string; message: string }[] = [];
+    
+    for (const reimb of paymentModal.reimbursements) {
+      const result = processPayment(
+        reimb.id,
+        currentUser.id,
+        paymentMethod,
+        paymentRemark
+      );
+      results.push({
+        success: result.success,
+        id: reimb.id,
+        message: result.message,
+      });
+
+      const historyEntry: ReminderRecord = {
+        id: `rem-paid-${Date.now()}-${reimb.id}`,
+        reimbursementId: reimb.id,
+        content: `已完成支付，支付方式：${paymentMethod}${paymentRemark ? `，备注：${paymentRemark}` : ''}`,
+        createdAt: new Date().toISOString(),
+        operatorId: currentUser.id,
+      };
+      setReminderHistory((prev) => [historyEntry, ...prev]);
+    }
+
+    const successCount = results.filter(r => r.success).length;
+    const failCount = results.filter(r => !r.success).length;
+
     setPaymentModal({ open: false, reimbursements: [] });
     setSelectedIds(new Set());
     setPaymentRemark('');
+
+    if (failCount === 0) {
+      alert(`成功完成 ${successCount} 笔支付！`);
+    } else {
+      alert(`支付完成：成功 ${successCount} 笔，失败 ${failCount} 笔`);
+    }
   };
 
   const handleGenerateReminder = () => {

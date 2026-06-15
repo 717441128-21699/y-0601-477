@@ -184,6 +184,28 @@ interface DataState {
   loading: boolean;
   initData: () => void;
   refreshData: () => void;
+  addReimbursement: (reimbursement: Omit<Reimbursement, 'id' | 'createdAt' | 'updatedAt'>) => Reimbursement;
+  updateReimbursement: (id: string, updates: Partial<Reimbursement>) => Reimbursement | null;
+  addInvoiceToLibrary: (invoice: Invoice) => void;
+  processApproval: (
+    reimbursementId: string,
+    approverId: string,
+    action: 'approve' | 'reject',
+    level: 1 | 2 | 3,
+    comment: string,
+    rejectionReason?: string
+  ) => { success: boolean; updatedReimbursement?: Reimbursement; message: string };
+  processPayment: (
+    reimbursementId: string,
+    payerId: string,
+    paymentMethod: string,
+    remark?: string
+  ) => { success: boolean; updatedReimbursement?: Reimbursement; message: string };
+  escalateApproval: (
+    reimbursementId: string,
+    currentApproverId: string,
+    reason: string
+  ) => { success: boolean; updatedReimbursement?: Reimbursement; message: string };
 }
 
 export const useDataStore = create<DataState>()(
@@ -253,6 +275,269 @@ export const useDataStore = create<DataState>()(
           reimbursements: updatedReimbursements,
           budgets: updatedBudgets,
         });
+      },
+
+      addReimbursement: (reimbursementData) => {
+        const now = new Date().toISOString();
+        const newReimbursement: Reimbursement = {
+          ...reimbursementData,
+          id: `reimb-${Date.now()}`,
+          createdAt: now,
+          updatedAt: now,
+        };
+        
+        const newInvoices = newReimbursement.invoices.map(inv => ({
+          ...inv,
+          id: `inv-${newReimbursement.id}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+          reimbursementId: newReimbursement.id,
+        }));
+        newReimbursement.invoices = newInvoices;
+
+        set(state => ({
+          reimbursements: [newReimbursement, ...state.reimbursements],
+          invoices: [...newInvoices, ...state.invoices],
+        }));
+
+        return newReimbursement;
+      },
+
+      updateReimbursement: (id, updates) => {
+        let updatedReimbursement: Reimbursement | null = null;
+        
+        set(state => {
+          const updatedReimbursements = state.reimbursements.map(r => {
+            if (r.id === id) {
+              updatedReimbursement = {
+                ...r,
+                ...updates,
+                updatedAt: new Date().toISOString(),
+              };
+              return updatedReimbursement;
+            }
+            return r;
+          });
+          return { reimbursements: updatedReimbursements };
+        });
+
+        return updatedReimbursement;
+      },
+
+      addInvoiceToLibrary: (invoice) => {
+        set(state => ({
+          invoices: [invoice, ...state.invoices],
+        }));
+      },
+
+      processApproval: (reimbursementId, approverId, action, level, comment, rejectionReason) => {
+        const state = get();
+        const reimbursement = state.reimbursements.find(r => r.id === reimbursementId);
+        
+        if (!reimbursement) {
+          return { success: false, message: '报销单不存在' };
+        }
+
+        const now = new Date().toISOString();
+        const approvalRecord: ApprovalRecord = {
+          id: `apr-${Date.now()}`,
+          reimbursementId,
+          approverId,
+          level,
+          action,
+          comment,
+          isAutoEscalated: false,
+          createdAt: now,
+        };
+
+        let updates: Partial<Reimbursement> = {
+          approvalRecords: [...reimbursement.approvalRecords, approvalRecord],
+        };
+
+        if (action === 'reject') {
+          updates.status = 'rejected';
+          updates.rejectionReason = rejectionReason || comment;
+          
+          useBudgetStore.getState().updateBudgetUsage(reimbursement.departmentId, reimbursement.totalAmount, true);
+          
+          useNotificationStore.getState().addNotification({
+            userId: reimbursement.applicantId,
+            type: 'warning',
+            title: '报销被驳回',
+            content: `您的报销单「${reimbursement.title}」已被驳回，原因：${rejectionReason || comment}`,
+            relatedId: reimbursementId,
+          });
+        } else if (action === 'approve') {
+          const dept = state.departments.find(d => d.id === reimbursement.departmentId);
+          const needsLevel3 = reimbursement.overBudget;
+          const maxLevel = needsLevel3 ? 3 : 2;
+
+          if (level >= maxLevel) {
+            updates.status = 'approved';
+            updates.approvalLevel = level as 0 | 1 | 2;
+            
+            const paymentRecord: PaymentRecord = {
+              id: `pay-${Date.now()}`,
+              reimbursementId,
+              payerId: 'user-004',
+              amount: reimbursement.totalAmount,
+              paymentMethod: '银行转账',
+              status: 'pending',
+              dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
+              createdAt: now,
+            };
+            updates.paymentRecord = paymentRecord;
+            
+            useNotificationStore.getState().addNotification({
+              userId: 'user-004',
+              type: 'payment',
+              title: '待支付报销单',
+              content: `报销单「${reimbursement.title}」已通过所有审批，等待支付`,
+              relatedId: reimbursementId,
+            });
+            
+            useNotificationStore.getState().addNotification({
+              userId: reimbursement.applicantId,
+              type: 'approval',
+              title: '报销已通过',
+              content: `您的报销单「${reimbursement.title}」已通过所有审批，等待支付`,
+              relatedId: reimbursementId,
+            });
+          } else {
+            updates.status = 'approving';
+            updates.approvalLevel = (level + 1) as 0 | 1 | 2;
+            
+            let nextApproverId = '';
+            if (level === 1 && dept) {
+              nextApproverId = 'user-004';
+            } else if (level === 2) {
+              nextApproverId = 'user-006';
+            }
+            
+            if (nextApproverId) {
+              useNotificationStore.getState().addNotification({
+                userId: nextApproverId,
+                type: 'approval',
+                title: '待审批报销单',
+                content: `报销单「${reimbursement.title}」已通过上一级审批，等待您审批`,
+                relatedId: reimbursementId,
+              });
+            }
+          }
+        }
+
+        const updated = get().updateReimbursement(reimbursementId, updates);
+        return { success: true, updatedReimbursement: updated || undefined, message: action === 'approve' ? '审批通过' : '已驳回' };
+      },
+
+      processPayment: (reimbursementId, payerId, paymentMethod, remark) => {
+        const state = get();
+        const reimbursement = state.reimbursements.find(r => r.id === reimbursementId);
+        
+        if (!reimbursement) {
+          return { success: false, message: '报销单不存在' };
+        }
+
+        if (!reimbursement.paymentRecord) {
+          return { success: false, message: '该报销单尚未生成支付记录' };
+        }
+
+        const now = new Date().toISOString();
+        const transactionId = `TXN${Date.now()}`;
+
+        const updates: Partial<Reimbursement> = {
+          status: 'paid',
+          paymentRecord: {
+            ...reimbursement.paymentRecord,
+            payerId,
+            paymentMethod,
+            status: 'paid',
+            transactionId,
+            paidAt: now,
+            remark: remark || '已完成支付',
+          },
+        };
+
+        const financeDept = state.departments.find(d => d.id === 'dept-003');
+        if (financeDept) {
+          state.notifications
+            .filter(n => 
+              n.type === 'warning' && 
+              n.title.includes('催办') && 
+              n.relatedId === reimbursementId
+            )
+            .forEach(n => {
+              useNotificationStore.getState().markAsRead(n.id);
+            });
+        }
+
+        useBudgetStore.getState().updateBudgetUsage(reimbursement.departmentId, reimbursement.totalAmount);
+
+        useNotificationStore.getState().addNotification({
+          userId: reimbursement.applicantId,
+          type: 'payment',
+          title: '报销款已支付',
+          content: `您的报销单「${reimbursement.title}」报销款已支付，金额：¥${reimbursement.totalAmount.toLocaleString()}`,
+          relatedId: reimbursementId,
+        });
+
+        const updated = get().updateReimbursement(reimbursementId, updates);
+        return { success: true, updatedReimbursement: updated || undefined, message: '支付成功' };
+      },
+
+      escalateApproval: (reimbursementId, currentApproverId, reason) => {
+        const state = get();
+        const reimbursement = state.reimbursements.find(r => r.id === reimbursementId);
+        
+        if (!reimbursement) {
+          return { success: false, message: '报销单不存在' };
+        }
+
+        const now = new Date().toISOString();
+        const currentLevel = reimbursement.approvalLevel;
+        const maxLevel = reimbursement.overBudget ? 2 : 1;
+        
+        if (currentLevel >= maxLevel) {
+          return { success: false, message: '已达最高审批级别' };
+        }
+        
+        const newLevel = (currentLevel + 1) as 0 | 1 | 2;
+
+        const approvalRecord: ApprovalRecord = {
+          id: `apr-${Date.now()}`,
+          reimbursementId,
+          approverId: currentApproverId,
+          level: currentLevel as 1 | 2 | 3,
+          action: 'escalate',
+          comment: reason,
+          isAutoEscalated: true,
+          createdAt: now,
+        };
+
+        const updates: Partial<Reimbursement> = {
+          approvalLevel: newLevel,
+          approvalRecords: [...reimbursement.approvalRecords, approvalRecord],
+        };
+
+        let nextApproverId = '';
+        if (newLevel === 1) {
+          nextApproverId = 'user-004';
+        } else if (newLevel === 2 && reimbursement.overBudget) {
+          nextApproverId = 'user-006';
+        } else if (newLevel === 2 && !reimbursement.overBudget) {
+          nextApproverId = '';
+        }
+
+        if (nextApproverId) {
+          useNotificationStore.getState().addNotification({
+            userId: nextApproverId,
+            type: 'warning',
+            title: '审批越级通知',
+            content: `报销单「${reimbursement.title}」因超时未处理，已越级至您审批`,
+            relatedId: reimbursementId,
+          });
+        }
+
+        const updated = get().updateReimbursement(reimbursementId, updates);
+        return { success: true, updatedReimbursement: updated || undefined, message: '已越级审批' };
       },
     }),
     {

@@ -16,10 +16,12 @@ import {
   Calculator,
   Trash2,
 } from 'lucide-react';
-import type { ExpenseType, VerifyResult } from '@/types';
-import { useDataStore, useAuthStore, useBudgetStore } from '@/store';
+import type { ExpenseType, VerifyResult, Invoice, ReimbursementStatus } from '@/types';
+import { useDataStore, useAuthStore, useBudgetStore, useNotificationStore } from '@/store';
+import { verifyInvoiceFull, type FullVerifyResult } from '@/services/invoiceService';
 import { cn } from '@/lib/utils';
 import { formatCurrency, formatDate } from '@/utils/formatters';
+import { useNavigate } from 'react-router-dom';
 
 type StepKey = 'info' | 'invoice' | 'confirm';
 
@@ -47,10 +49,12 @@ interface AttachFile {
 type VerifyStatus = 'idle' | 'verifying' | 'done';
 
 export default function NewReimbursementPage() {
+  const navigate = useNavigate();
   const [currentStep, setCurrentStep] = useState<StepKey>('info');
   const { currentUser } = useAuthStore();
-  const { expenseTypes, departments, users } = useDataStore();
-  const { checkBudget, getDepartmentBudget } = useBudgetStore();
+  const { expenseTypes, departments, invoices, addReimbursement } = useDataStore();
+  const { checkBudget, getDepartmentBudget, updateBudgetUsage } = useBudgetStore();
+  const { addNotification } = useNotificationStore();
 
   const [title, setTitle] = useState('');
   const [expenseTypeId, setExpenseTypeId] = useState('');
@@ -69,7 +73,7 @@ export default function NewReimbursementPage() {
     taxRate: '',
   });
   const [verifyStatus, setVerifyStatus] = useState<VerifyStatus>('idle');
-  const [verifyResult, setVerifyResult] = useState<VerifyResult | null>(null);
+  const [verifyResult, setVerifyResult] = useState<FullVerifyResult | null>(null);
   const [verifyFlags, setVerifyFlags] = useState<{
     authenticity: boolean | null;
     duplicate: boolean | null;
@@ -79,6 +83,7 @@ export default function NewReimbursementPage() {
     duplicate: null,
     taxRateMatch: null,
   });
+  const [savedInvoice, setSavedInvoice] = useState<Invoice | null>(null);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -123,44 +128,73 @@ export default function NewReimbursementPage() {
   const canSubmit = allRequiredFilled && invoiceVerified === true && !isSubmitting;
 
   const handleVerify = useCallback(async () => {
+    if (!expenseTypeId) {
+      alert('请先选择费用类型');
+      return;
+    }
+
     setVerifyStatus('verifying');
     setVerifyFlags({ authenticity: null, duplicate: null, taxRateMatch: null });
     setVerifyResult(null);
+    setSavedInvoice(null);
+
+    const invAmount = parseFloat(invoiceForm.invoiceAmount) || 0;
+    const invRate = invoiceForm.taxRate ? parseFloat(invoiceForm.taxRate) / 100 : taxRate;
+    const invTaxAmount = invAmount * invRate;
 
     await new Promise((resolve) => setTimeout(resolve, 400));
-    setVerifyFlags((prev) => ({ ...prev, authenticity: true }));
 
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    setVerifyFlags((prev) => ({ ...prev, duplicate: true }));
-
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const invRate = invoiceForm.taxRate ? parseFloat(invoiceForm.taxRate) : taxRate;
-    const taxMatch =
-      !invoiceForm.taxRate ||
-      Math.abs(invRate - taxRate) < 0.0001 ||
-      selectedExpenseType?.defaultTaxRate === invRate;
-    setVerifyFlags((prev) => ({ ...prev, taxRateMatch: taxMatch }));
-
-    const warnings: string[] = [];
-    const errors: string[] = [];
-    const amountDiff = Math.abs(
-      (invoiceForm.invoiceAmount ? parseFloat(invoiceForm.invoiceAmount) : 0) - numericAmount
+    const result = verifyInvoiceFull(
+      {
+        invoiceNumber: invoiceForm.invoiceNumber,
+        invoiceCode: invoiceForm.invoiceCode,
+        amount: invAmount,
+        taxRate: invRate,
+        taxAmount: invTaxAmount,
+        vendor: invoiceForm.vendor,
+        invoiceDate: invoiceForm.invoiceDate,
+      },
+      expenseTypeId,
+      invoices
     );
+
+    setVerifyFlags((prev) => ({ ...prev, authenticity: result.isVerified }));
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    setVerifyFlags((prev) => ({ ...prev, duplicate: !result.isDuplicate }));
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const taxMatchResult = result.errors.every(e => !e.includes('税率')) && 
+                          result.warnings.every(w => !w.includes('税率'));
+    setVerifyFlags((prev) => ({ ...prev, taxRateMatch: taxMatchResult }));
+
+    const amountDiff = Math.abs(invAmount - numericAmount);
     if (invoiceForm.invoiceAmount && amountDiff > numericAmount * 0.1 && numericAmount > 0) {
-      warnings.push('发票金额与报销金额差异较大，请核实');
-    }
-    if (!taxMatch) {
-      warnings.push('发票税率与费用类型默认税率不匹配，请确认');
+      result.warnings.push('发票金额与报销金额差异较大，请核实');
     }
 
-    setVerifyResult({
-      passed: errors.length === 0,
-      errors,
-      warnings,
-    });
+    setVerifyResult(result);
+
+    if (result.passed) {
+      const newInvoice: Invoice = {
+        id: '',
+        reimbursementId: '',
+        invoiceNumber: invoiceForm.invoiceNumber.trim(),
+        invoiceCode: invoiceForm.invoiceCode?.trim() || '',
+        amount: invAmount,
+        taxRate: invRate,
+        taxAmount: invTaxAmount,
+        vendor: invoiceForm.vendor.trim(),
+        invoiceDate: invoiceForm.invoiceDate,
+        isVerified: result.isVerified,
+        isDuplicate: result.isDuplicate,
+        verifyStatus: result.verifyStatus,
+      };
+      setSavedInvoice(newInvoice);
+    }
 
     setVerifyStatus('done');
-  }, [invoiceForm, numericAmount, taxRate, selectedExpenseType]);
+  }, [invoiceForm, numericAmount, taxRate, expenseTypeId, invoices]);
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -191,18 +225,122 @@ export default function NewReimbursementPage() {
     setAttachFiles((prev) => [...prev, ...newFiles]);
   };
 
-  const handleSaveDraft = () => {
-    alert('已暂存为草稿');
-  };
+  const createReimbursementData = useCallback((status: ReimbursementStatus) => {
+    if (!currentUser || !savedInvoice) return null;
 
-  const handleSubmit = () => {
-    if (!canSubmit) return;
+    const invoicesData = savedInvoice ? [savedInvoice] : [];
+    const submittedAt = status !== 'draft' ? new Date().toISOString() : undefined;
+
+    return {
+      title,
+      applicantId: currentUser.id,
+      departmentId: currentUser.departmentId,
+      expenseTypeId,
+      amount: numericAmount,
+      taxAmount,
+      totalAmount,
+      status,
+      approvalLevel: status === 'submitted' ? 0 : (0 as 0 | 1 | 2),
+      overBudget: budgetCheck?.overBudget || false,
+      reason,
+      rejectionReason: undefined,
+      submittedAt,
+      invoices: invoicesData,
+      approvalRecords: [],
+      paymentRecord: undefined,
+    };
+  }, [currentUser, savedInvoice, title, expenseTypeId, numericAmount, taxAmount, totalAmount, reason, budgetCheck]);
+
+  const handleSaveDraft = useCallback(() => {
+    if (!currentUser) return;
+    if (!allRequiredFilled) {
+      alert('请填写所有必填项后再暂存');
+      return;
+    }
+
+    const draftInvoice: Invoice = savedInvoice || {
+      id: '',
+      reimbursementId: '',
+      invoiceNumber: invoiceForm.invoiceNumber.trim(),
+      invoiceCode: invoiceForm.invoiceCode?.trim() || '',
+      amount: parseFloat(invoiceForm.invoiceAmount) || 0,
+      taxRate: invoiceForm.taxRate ? parseFloat(invoiceForm.taxRate) / 100 : taxRate,
+      taxAmount: (parseFloat(invoiceForm.invoiceAmount) || 0) * (invoiceForm.taxRate ? parseFloat(invoiceForm.taxRate) / 100 : taxRate),
+      vendor: invoiceForm.vendor.trim(),
+      invoiceDate: invoiceForm.invoiceDate,
+      isVerified: verifyFlags.authenticity === true,
+      isDuplicate: verifyFlags.duplicate === false,
+      verifyStatus: verifyResult?.verifyStatus || 'pending',
+    };
+
+    const draftData = {
+      title,
+      applicantId: currentUser.id,
+      departmentId: currentUser.departmentId,
+      expenseTypeId,
+      amount: numericAmount,
+      taxAmount,
+      totalAmount,
+      status: 'draft' as const,
+      approvalLevel: 0 as 0 | 1 | 2,
+      overBudget: budgetCheck?.overBudget || false,
+      reason,
+      invoices: [draftInvoice],
+      approvalRecords: [],
+    };
+
+    const newReimbursement = addReimbursement(draftData);
+
+    addNotification({
+      userId: currentUser.id,
+      type: 'system',
+      title: '草稿已保存',
+      content: `您的报销单「${title}」已保存为草稿`,
+      relatedId: newReimbursement.id,
+    });
+
+    alert('已暂存为草稿，您可以在报销单列表中继续编辑');
+    navigate('/reimbursements');
+  }, [currentUser, allRequiredFilled, savedInvoice, invoiceForm, title, expenseTypeId, numericAmount, taxAmount, totalAmount, reason, budgetCheck, taxRate, verifyFlags, verifyResult, addReimbursement, addNotification, navigate]);
+
+  const handleSubmit = useCallback(() => {
+    if (!canSubmit || !currentUser || !savedInvoice) return;
+    
     setIsSubmitting(true);
+    
     setTimeout(() => {
+      const reimbursementData = createReimbursementData('submitted');
+      if (!reimbursementData) {
+        setIsSubmitting(false);
+        return;
+      }
+
+      const newReimbursement = addReimbursement(reimbursementData);
+
+      const dept = departments.find(d => d.id === currentUser.departmentId);
+      if (dept) {
+        addNotification({
+          userId: dept.managerId,
+          type: 'approval',
+          title: '待审批报销单',
+          content: `${currentUser.name}提交了报销单「${title}」，等待您审批`,
+          relatedId: newReimbursement.id,
+        });
+      }
+
+      addNotification({
+        userId: currentUser.id,
+        type: 'system',
+        title: '报销申请已提交',
+        content: `您的报销单「${title}」已提交成功，等待审批`,
+        relatedId: newReimbursement.id,
+      });
+
       setIsSubmitting(false);
       alert('报销单已成功提交审批！');
+      navigate('/reimbursements');
     }, 1200);
-  };
+  }, [canSubmit, currentUser, savedInvoice, createReimbursementData, addReimbursement, departments, title, addNotification, navigate]);
 
   const stepIdx = STEPS.findIndex((s) => s.key === currentStep);
 
