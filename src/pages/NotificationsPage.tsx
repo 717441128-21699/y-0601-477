@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Bell,
   CheckSquare,
@@ -67,6 +68,7 @@ const typeConfigs: Record<Exclude<FilterType, 'all'>, TypeConfig> = {
 };
 
 export default function NotificationsPage() {
+  const navigate = useNavigate();
   const { users, departments } = useDataStore();
   const { currentUser } = useAuthStore();
   const { notifications, markAsRead, markAllAsRead } = useNotificationStore();
@@ -155,6 +157,9 @@ export default function NotificationsPage() {
   const handleNotificationClick = (n: Notification) => {
     if (!n.isRead) {
       markAsRead(n.id);
+    }
+    if (n.relatedId) {
+      navigate(`/reimbursement/${n.relatedId}`);
     }
   };
 
@@ -446,6 +451,10 @@ export default function NotificationsPage() {
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (!n.isRead) {
+                                    markAsRead(n.id);
+                                  }
+                                  navigate(`/reimbursement/${n.relatedId}`);
                                 }}
                                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-primary-600 bg-primary-50 hover:bg-primary-100 transition-colors"
                               >

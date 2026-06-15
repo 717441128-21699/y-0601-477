@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   Edit3,
@@ -18,7 +19,7 @@ import {
   Tag,
 } from 'lucide-react';
 import type { Reimbursement, User as UserType, Department, ExpenseType, ApprovalRecord, Invoice } from '@/types';
-import { useAuthStore, useDataStore } from '@/store';
+import { useAuthStore, useDataStore, useNotificationStore } from '@/store';
 import { cn } from '@/lib/utils';
 import { formatCurrency, formatDate, formatDateTime, formatHoursAgo } from '@/utils/formatters';
 import { STATUS_LABELS, ROLE_LABELS, APPROVAL_TIMEOUT_HOURS } from '@/utils/constants';
@@ -39,16 +40,21 @@ function getStatusVariant(status: string): 'success' | 'warning' | 'danger' | 'p
 }
 
 export default function ReimbursementDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { currentUser } = useAuthStore();
-  const { reimbursements, users, departments, expenseTypes } = useDataStore();
+  const { reimbursements, users, departments, expenseTypes, processApproval, processPayment, updateReimbursement } = useDataStore();
+  const { addNotification } = useNotificationStore();
 
   const [approvalComment, setApprovalComment] = useState('');
   const [rejectReason, setRejectReason] = useState('');
   const [showRejectInput, setShowRejectInput] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('银行转账');
 
   const reimb = useMemo<Reimbursement | undefined>(() => {
-    return reimbursements.find((r: Reimbursement) => r.status === 'approving') || reimbursements[0];
-  }, [reimbursements]);
+    if (!id) return reimbursements[0];
+    return reimbursements.find((r: Reimbursement) => r.id === id);
+  }, [reimbursements, id]);
 
   const applicant = useMemo<UserType | undefined>(() => {
     if (!reimb) return undefined;
@@ -70,6 +76,16 @@ export default function ReimbursementDetailPage() {
     const start = new Date(reimb.submittedAt).getTime();
     return Math.floor((Date.now() - start) / (1000 * 60 * 60));
   }, [reimb]);
+
+  const getApprovalLevel = (r: Reimbursement): 1 | 2 | 3 => {
+    if (r.status === 'submitted' || (r.status === 'approving' && r.approvalLevel === 0)) {
+      return 1;
+    }
+    if (r.status === 'approving' && r.approvalLevel >= 1) {
+      return r.overBudget ? 2 : 2;
+    }
+    return 2;
+  };
 
   const isApprover = useMemo(() => {
     if (!currentUser || !reimb) return false;
@@ -170,25 +186,55 @@ export default function ReimbursementDetailPage() {
   };
 
   const handleBack = () => {
-    console.log('返回列表');
+    navigate('/reimbursement/list');
   };
 
   const handleEdit = () => {
-    console.log('编辑报销单', reimb?.id);
+    if (!reimb) return;
+    navigate(`/reimbursement/new`);
   };
 
   const handleWithdraw = () => {
-    if (confirm(`确定要撤回报销单 ${reimb?.id} 吗？`)) {
-      console.log('撤回', reimb?.id);
+    if (!reimb || !currentUser) return;
+    if (confirm(`确定要撤回报销单 ${reimb.id.toUpperCase()} 吗？`)) {
+      const result = updateReimbursement(reimb.id, { status: 'draft' });
+      if (result) {
+        addNotification({
+          userId: currentUser.id,
+          type: 'system',
+          title: '报销已撤回',
+          content: `您已撤回报销单「${reimb.title}」`,
+          relatedId: reimb.id,
+        });
+        alert('撤回报销单成功！');
+        navigate('/reimbursement/list');
+      }
     }
   };
 
   const handleApprove = () => {
-    console.log('通过审批', reimb?.id, approvalComment);
-    setApprovalComment('');
+    if (!reimb || !currentUser) return;
+    
+    const level = getApprovalLevel(reimb);
+    const result = processApproval(
+      reimb.id,
+      currentUser.id,
+      'approve',
+      level,
+      approvalComment || '同意'
+    );
+
+    if (result.success) {
+      alert('审批通过成功！');
+      setApprovalComment('');
+    } else {
+      alert(result.message);
+    }
   };
 
   const handleReject = () => {
+    if (!reimb || !currentUser) return;
+    
     if (!showRejectInput) {
       setShowRejectInput(true);
       return;
@@ -197,13 +243,41 @@ export default function ReimbursementDetailPage() {
       alert('请填写驳回原因');
       return;
     }
-    console.log('驳回报销单', reimb?.id, rejectReason);
-    setRejectReason('');
-    setShowRejectInput(false);
+
+    const level = getApprovalLevel(reimb);
+    const result = processApproval(
+      reimb.id,
+      currentUser.id,
+      'reject',
+      level,
+      rejectReason,
+      rejectReason
+    );
+
+    if (result.success) {
+      alert('驳回报销单成功！');
+      setRejectReason('');
+      setShowRejectInput(false);
+    } else {
+      alert(result.message);
+    }
   };
 
   const handlePayment = () => {
-    console.log('确认支付', reimb?.id);
+    if (!reimb || !currentUser) return;
+    
+    const result = processPayment(
+      reimb.id,
+      currentUser.id,
+      paymentMethod,
+      '详情页直接支付'
+    );
+
+    if (result.success) {
+      alert('支付成功！');
+    } else {
+      alert(result.message);
+    }
   };
 
   if (!reimb) {

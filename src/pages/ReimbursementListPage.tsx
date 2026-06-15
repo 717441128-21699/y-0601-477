@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Search,
   Filter,
@@ -60,8 +61,9 @@ function getApprovalProgress(reimb: Reimbursement): number {
 }
 
 export default function ReimbursementListPage() {
+  const navigate = useNavigate();
   const { currentUser } = useAuthStore();
-  const { reimbursements, users, departments, expenseTypes } = useDataStore();
+  const { reimbursements, users, departments, expenseTypes, updateReimbursement } = useDataStore();
 
   const [activeStatus, setActiveStatus] = useState<ReimbursementStatus | 'all'>('all');
   const [filterDept, setFilterDept] = useState('');
@@ -165,19 +167,22 @@ export default function ReimbursementListPage() {
     setPage(1);
   };
 
-  const handleViewDetail = (row: Reimbursement) => {
-    console.log('查看详情', row.id);
-  };
+  const handleViewDetail = useCallback((row: Reimbursement) => {
+    navigate(`/reimbursement/${row.id}`);
+  }, [navigate]);
 
-  const handleEdit = (row: Reimbursement) => {
-    console.log('继续编辑', row.id);
-  };
+  const handleEdit = useCallback((row: Reimbursement) => {
+    navigate('/reimbursement/new');
+  }, [navigate]);
 
-  const handleWithdraw = (row: Reimbursement) => {
-    if (confirm(`确定要撤回报销单 ${row.id} 吗？`)) {
-      console.log('撤回', row.id);
+  const handleWithdraw = useCallback((row: Reimbursement) => {
+    if (confirm(`确定要撤回报销单 ${row.id.toUpperCase()} 吗？`)) {
+      const result = updateReimbursement(row.id, { status: 'draft' });
+      if (result) {
+        alert('撤回报销单成功！');
+      }
     }
-  };
+  }, [updateReimbursement]);
 
   const columns: TableColumn<Reimbursement>[] = [
     {
@@ -277,34 +282,34 @@ export default function ReimbursementListPage() {
     },
   ];
 
-  const rowActions = useMemo<RowAction<Reimbursement>[]>(() => {
-    const actions: RowAction<Reimbursement>[] = [
-      {
-        label: '查看详情',
-        onClick: handleViewDetail,
-        variant: 'primary',
-      },
-    ];
-    if (currentUser?.role === 'employee') {
-      actions.push({
-        label: '继续编辑',
-        onClick: handleEdit,
-        variant: 'default',
-      });
-      actions.push({
-        label: '撤回',
-        onClick: handleWithdraw,
-        variant: 'danger',
-      });
-    }
-    return actions.filter((a, idx) => {
-      const reimb = filteredReimbursements[0];
-      if (!reimb) return true;
-      if (idx === 1 && reimb.status !== 'draft' && reimb.status !== 'rejected') return false;
-      if (idx === 2 && reimb.status !== 'submitted') return false;
-      return true;
-    });
-  }, [currentUser, filteredReimbursements, handleViewDetail, handleEdit, handleWithdraw]);
+  const rowActions = useMemo(() => {
+    return (row: Reimbursement): RowAction<Reimbursement>[] => {
+      const actions: RowAction<Reimbursement>[] = [
+        {
+          label: '查看详情',
+          onClick: handleViewDetail,
+          variant: 'primary',
+        },
+      ];
+      if (currentUser?.role === 'employee' && currentUser.id === row.applicantId) {
+        if (row.status === 'draft' || row.status === 'rejected') {
+          actions.push({
+            label: '继续编辑',
+            onClick: handleEdit,
+            variant: 'default',
+          });
+        }
+        if (row.status === 'submitted') {
+          actions.push({
+            label: '撤回',
+            onClick: handleWithdraw,
+            variant: 'danger',
+          });
+        }
+      }
+      return actions;
+    };
+  }, [currentUser, handleViewDetail, handleEdit, handleWithdraw]);
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-blue-50/30 p-6">

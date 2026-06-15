@@ -300,7 +300,7 @@ export default function NewReimbursementPage() {
     });
 
     alert('已暂存为草稿，您可以在报销单列表中继续编辑');
-    navigate('/reimbursements');
+    navigate('/reimbursement/list');
   }, [currentUser, allRequiredFilled, savedInvoice, invoiceForm, title, expenseTypeId, numericAmount, taxAmount, totalAmount, reason, budgetCheck, taxRate, verifyFlags, verifyResult, addReimbursement, addNotification, navigate]);
 
   const handleSubmit = useCallback(() => {
@@ -338,7 +338,7 @@ export default function NewReimbursementPage() {
 
       setIsSubmitting(false);
       alert('报销单已成功提交审批！');
-      navigate('/reimbursements');
+      navigate('/reimbursement/list');
     }, 1200);
   }, [canSubmit, currentUser, savedInvoice, createReimbursementData, addReimbursement, departments, title, addNotification, navigate]);
 
